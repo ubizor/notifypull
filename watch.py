@@ -1,0 +1,107 @@
+import asyncio
+import json
+import os
+import re
+import sys
+
+from telethon import TelegramClient, functions, types
+from telethon.sessions import StringSession
+
+API_ID = int(os.environ["TG_API_ID"])
+API_HASH = os.environ["TG_API_HASH"]
+SESSION = os.environ["TG_SESSION"]
+SOURCE_CHAT = os.environ.get("SOURCE_CHAT", "avanmarketchat")
+NOTIFY_TITLE = os.environ.get("NOTIFY_TITLE", "Avan срочное")
+STATE_FILE = os.environ.get("STATE_FILE", "state.json")
+
+TOPIC_HINTS = (
+    "вывод", "вывести", "вывед", "пополн", "оплат", "продаж", "продать",
+    "продают", "купить", "покупк", "деньги", "баланс", "киви", "qiwi",
+    "карт", "комисси", "пришл", "приходят", "дошл", "верифик",
+    "трейд", "trade", "обмен", "сайт", "транзакц", "крипт",
+    "выплат", "заказ", "покупк", "аккаунт на сайте", "возврат",
+)
+
+QUESTION_HINTS = (
+    "?", "как ", "почему", "когда", "сколько", "где ", "куда",
+    "что делать", "можно ли", "есть ли", "кто-нибудь", "кто нибудь",
+    "подскаж", "помоги", "не могу", "не получается", "не работает",
+    "не пришл", "не приходит", "не дошл", "не выводит", "не даёт",
+    "не дает", "не заходит", "ошибк", "кто знает", "как долго",
+)
+
+
+def looks_like_question(text: str) -> bool:
+    t = text.lower()
+    return any(h in t for h in TOPIC_HINTS) and any(h in t for h in QUESTION_HINTS)
+
+
+async def main():
+    with open(STATE_FILE) as f:
+        state = json.load(f)
+    last_id = state.get("last_id", 0)
+
+    client = TelegramClient(StringSession(SESSION), API_ID, API_HASH)
+    await client.connect()
+    if not await client.is_user_authorized():
+        print("NOT_AUTHORIZED", flush=True)
+        sys.exit(1)
+
+    me = await client.get_me()
+    src = await client.get_entity(SOURCE_CHAT)
+
+    notify = None
+    async for d in client.iter_dialogs():
+        if d.is_channel and d.name == NOTIFY_TITLE and getattr(d.entity, "creator", False):
+            notify = d.entity
+            break
+    if notify is None:
+        r = await client(functions.channels.CreateChannelRequest(
+            title=NOTIFY_TITLE,
+            about="Автопересылка вопросов из чата",
+            broadcast=True))
+        notify = r.chats[0]
+
+    admin_ids = {p.id for p in await client.get_participants(
+        src, filter=types.ChannelParticipantsAdmins())}
+    admin_ids.add(me.id)
+
+    msgs = []
+    async for m in client.iter_messages(src, min_id=last_id, limit=300):
+        msgs.append(m)
+    msgs.reverse()
+
+    max_id = last_id
+    forwarded = 0
+    for m in msgs:
+        if m.id > max_id:
+            max_id = m.id
+        if forwarded >= 20:
+            continue
+        if not isinstance(m, types.Message) or m.action is not None:
+            continue
+        text = m.raw_text or ""
+        if len(text.strip()) < 3 or len(text) > 300:
+            continue
+        sender = await m.get_sender()
+        if sender is None or getattr(sender, "bot", False):
+            continue
+        if sender.id in admin_ids:
+            continue
+        if not looks_like_question(text):
+            continue
+        name = getattr(sender, "username", None) or getattr(sender, "first_name", "anon")
+        link = f"https://t.me/{SOURCE_CHAT}/{m.id}"
+        body = f"❓ <b>{name}</b>:\n{text[:800]}\n\n<a href=\"{link}\">Открыть в чате</a>"
+        await client.send_message(notify, body, parse_mode="html", link_preview=False)
+        forwarded += 1
+
+    await client.disconnect()
+
+    state["last_id"] = max_id
+    with open(STATE_FILE, "w") as f:
+        json.dump(state, f)
+    print(f"checked up to {max_id}, forwarded {forwarded}")
+
+
+asyncio.run(main())
