@@ -31,9 +31,23 @@ QUESTION_HINTS = (
 )
 
 
+STRONG_HINTS = (
+    "не пришл", "не дошл", "не работает", "не могу", "не получается",
+    "не вывод", "зависл", "обман", "верните", "сломал", "пропали",
+    "не заходит", "не пополн", "не открыва",
+)
+
+NEWCOMER_MAX_MSGS = 15
+
+
 def looks_like_question(text: str) -> bool:
     t = text.lower()
     return any(h in t for h in TOPIC_HINTS) and any(h in t for h in QUESTION_HINTS)
+
+
+def is_strong(text: str) -> bool:
+    t = text.lower()
+    return any(h in t for h in STRONG_HINTS)
 
 
 async def main():
@@ -88,7 +102,12 @@ async def main():
             continue
         if sender.id in admin_ids:
             continue
+        counts = state.setdefault("counts", {})
+        key = str(sender.id)
+        counts[key] = counts.get(key, 0) + 1
         if not looks_like_question(text):
+            continue
+        if counts[key] >= NEWCOMER_MAX_MSGS and not is_strong(text):
             continue
         name = getattr(sender, "username", None) or getattr(sender, "first_name", "anon")
         link = f"https://t.me/{SOURCE_CHAT}/{m.id}"
