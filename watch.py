@@ -11,7 +11,7 @@ API_ID = int(os.environ["TG_API_ID"])
 API_HASH = os.environ["TG_API_HASH"]
 SESSION = os.environ["TG_SESSION"]
 SOURCE_CHAT = os.environ.get("SOURCE_CHAT", "avanmarketchat")
-NOTIFY_TITLE = os.environ.get("NOTIFY_TITLE", "Avan срочное")
+NOTIFY_ID = int(os.environ.get("NOTIFY_ID", "5956273566"))
 STATE_FILE = os.environ.get("STATE_FILE", "state.json")
 
 TOPIC_HINTS = (
@@ -70,15 +70,12 @@ async def main():
 
     notify = None
     async for d in client.iter_dialogs():
-        if d.is_channel and d.name == NOTIFY_TITLE and getattr(d.entity, "creator", False):
+        if d.is_channel and d.entity.id == NOTIFY_ID:
             notify = d.entity
             break
     if notify is None:
-        r = await client(functions.channels.CreateChannelRequest(
-            title=NOTIFY_TITLE,
-            about="Автопересылка вопросов из чата",
-            broadcast=True))
-        notify = r.chats[0]
+        print("NOTIFY_CHANNEL_NOT_FOUND", flush=True)
+        sys.exit(1)
 
     admin_ids = {p.id for p in await client.get_participants(
         src, filter=types.ChannelParticipantsAdmins())}
