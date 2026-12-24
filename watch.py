@@ -13,6 +13,7 @@ API_ID = int(os.environ["TG_API_ID"])
 API_HASH = os.environ["TG_API_HASH"]
 SESSION = os.environ["TG_SESSION"]
 BOT_TOKEN = os.environ.get("TG_BOT_TOKEN", "")
+GEMINI_KEY = os.environ.get("GEMINI_API_KEY", "")
 BOT_CHAT_ID = os.environ.get("BOT_CHAT_ID", "-1005956273566")
 SOURCE_CHAT = os.environ.get("SOURCE_CHAT", "avanmarketchat")
 NOTIFY_ID = int(os.environ.get("NOTIFY_ID", "5956273566"))
@@ -68,6 +69,36 @@ def is_joking(text: str) -> bool:
         return True
     words = set(re.findall(r"[a-zа-яё0-9]+", t))
     return bool(words & set(LAUGH_TOKENS))
+
+
+AI_PROMPT = """Ты фильтруешь сообщения из чата покупателей маркетплейса скинов Avan Market (CS2/Dota2/Rust).
+Задача: решить, является ли сообщение НАСТОЯЩИМ вопросом или проблемой пользователя по работе сервиса.
+Считается важным: вопросы про пополнение, вывод, продажу, покупку, оплату, верификацию, промокоды, розыгрыши, бонусы, ошибки сайта, деньги не пришли, сотрудничество/баннеры, как что-то сделать на сайте.
+Вопросы, которыми пользователи обмениваются между собой в разговоре, ТОЖЕ считаются важными, если они про работу сервиса (пополнение, вывод, продажа, сроки, ошибки).
+НЕ считается важным: болтовня и шутки не по теме сервиса, оффтоп, обсуждение елок/фоток/городов/погоды, реклама самими пользователями, флуд, общие разговоры про скины без вопроса про сервис, упоминания других площадок.
+Ответь одним словом: да или нет.
+
+Сообщение: «%s»"""
+
+
+def ai_is_relevant(text: str) -> bool:
+    if not GEMINI_KEY:
+        return True
+    try:
+        body = json.dumps({
+            "contents": [{"parts": [{"text": AI_PROMPT % text[:600]}]}],
+            "generationConfig": {"temperature": 0, "maxOutputTokens": 64},
+        }).encode()
+        url = ("https://generativelanguage.googleapis.com/v1beta/models/"
+               "gemini-3.5-flash-lite:generateContent?key=" + GEMINI_KEY)
+        req = urllib.request.Request(url, data=body,
+                                     headers={"Content-Type": "application/json"})
+        resp = json.loads(urllib.request.urlopen(req, timeout=30).read())
+        out = resp["candidates"][0]["content"]["parts"][0]["text"].strip().lower()
+        return out.startswith("да")
+    except Exception as e:
+        print("AI error, fallback to forward:", e, flush=True)
+        return True
 
 
 async def main():
@@ -127,6 +158,8 @@ async def main():
         if is_joking(text) and not is_strong(text):
             continue
         if counts[key] >= NEWCOMER_MAX_MSGS and not is_strong(text):
+            continue
+        if not ai_is_relevant(text):
             continue
         name = getattr(sender, "username", None) or getattr(sender, "first_name", "anon")
         link = f"https://t.me/{SOURCE_CHAT}/{m.id}"
