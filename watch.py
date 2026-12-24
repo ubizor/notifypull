@@ -3,6 +3,8 @@ import json
 import os
 import re
 import sys
+import urllib.request
+import urllib.parse
 
 from telethon import TelegramClient, functions, types
 from telethon.sessions import StringSession
@@ -10,6 +12,8 @@ from telethon.sessions import StringSession
 API_ID = int(os.environ["TG_API_ID"])
 API_HASH = os.environ["TG_API_HASH"]
 SESSION = os.environ["TG_SESSION"]
+BOT_TOKEN = os.environ.get("TG_BOT_TOKEN", "")
+BOT_CHAT_ID = os.environ.get("BOT_CHAT_ID", "-1005956273566")
 SOURCE_CHAT = os.environ.get("SOURCE_CHAT", "avanmarketchat")
 NOTIFY_ID = int(os.environ.get("NOTIFY_ID", "5956273566"))
 STATE_FILE = os.environ.get("STATE_FILE", "state.json")
@@ -114,7 +118,18 @@ async def main():
         name = getattr(sender, "username", None) or getattr(sender, "first_name", "anon")
         link = f"https://t.me/{SOURCE_CHAT}/{m.id}"
         body = f"❓ <b>{name}</b>:\n{text[:800]}\n\n<a href=\"{link}\">Открыть в чате</a>"
-        await client.send_message(notify, body, parse_mode="html", link_preview=False)
+        if BOT_TOKEN:
+            payload = urllib.parse.urlencode({
+                "chat_id": BOT_CHAT_ID,
+                "text": body,
+                "parse_mode": "HTML",
+                "disable_web_page_preview": "true",
+            }).encode()
+            req = urllib.request.Request(
+                f"https://api.telegram.org/bot{BOT_TOKEN}/sendMessage", data=payload)
+            urllib.request.urlopen(req, timeout=30).read()
+        else:
+            await client.send_message(notify, body, parse_mode="html", link_preview=False)
         forwarded += 1
 
     await client.disconnect()
