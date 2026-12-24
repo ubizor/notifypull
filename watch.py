@@ -29,7 +29,7 @@ TOPIC_HINTS = (
 )
 
 QUESTION_HINTS = (
-    "?", "как ", "почему", "когда", "сколько", "где ", "куда",
+    "?", "почему", "когда", "сколько", "где ", "куда",
     "что делать", "можно ли", "есть ли", "кто-нибудь", "кто нибудь",
     "подскаж", "помоги", "не могу", "не получается", "не работает",
     "не пришл", "не приходит", "не дошл", "не выводит", "не даёт",
@@ -54,9 +54,20 @@ def looks_like_question(text: str) -> bool:
     return any(h in t for h in TOPIC_HINTS) and any(h in t for h in QUESTION_HINTS)
 
 
+LAUGH_TOKENS = ("хд", "хах", "ахах", "хаха", "кек", "лол", "xd", "хх", "ыыы")
+
+
 def is_strong(text: str) -> bool:
     t = text.lower()
     return any(h in t for h in STRONG_HINTS)
+
+
+def is_joking(text: str) -> bool:
+    t = text.lower()
+    if ")))" in t or "))))" in t or ")))" in t:
+        return True
+    words = set(re.findall(r"[a-zа-яё0-9]+", t))
+    return bool(words & set(LAUGH_TOKENS))
 
 
 async def main():
@@ -112,6 +123,8 @@ async def main():
         key = str(sender.id)
         counts[key] = counts.get(key, 0) + 1
         if not looks_like_question(text):
+            continue
+        if is_joking(text) and not is_strong(text):
             continue
         if counts[key] >= NEWCOMER_MAX_MSGS and not is_strong(text):
             continue
