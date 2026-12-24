@@ -95,7 +95,9 @@ def ai_is_relevant(text: str) -> bool:
                                      headers={"Content-Type": "application/json"})
         resp = json.loads(urllib.request.urlopen(req, timeout=30).read())
         out = resp["candidates"][0]["content"]["parts"][0]["text"].strip().lower()
-        return out.startswith("да")
+        verdict = out.startswith("да")
+        print(f"  AI {'YES' if verdict else 'no '}: {text[:90]!r}", flush=True)
+        return verdict
     except Exception as e:
         print("AI error, fallback to forward:", e, flush=True)
         return True
@@ -159,12 +161,15 @@ async def main():
             continue
         if counts[key] >= NEWCOMER_MAX_MSGS and not is_strong(text):
             continue
+        print(f"  candidate: {text[:90]!r}", flush=True)
         if not ai_is_relevant(text):
+            print("  -> skipped by AI", flush=True)
             continue
         name = getattr(sender, "username", None) or getattr(sender, "first_name", "anon")
         link = f"https://t.me/{SOURCE_CHAT}/{m.id}"
         body = f"❓ <b>{name}</b>:\n{text[:800]}\n\n<a href=\"{link}\">Открыть в чате</a>"
         if BOT_TOKEN:
+            print("  -> FORWARDED", flush=True)
             payload = urllib.parse.urlencode({
                 "chat_id": BOT_CHAT_ID,
                 "text": body,
