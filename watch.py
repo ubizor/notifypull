@@ -161,8 +161,6 @@ async def main():
             continue
         if is_joking(text) and not is_strong(text):
             continue
-        if counts[key] >= NEWCOMER_MAX_MSGS and not is_strong(text):
-            continue
         print(f"  candidate: {text[:90]!r}", flush=True)
         if not ai_is_relevant(text):
             print("  -> skipped by AI", flush=True)
