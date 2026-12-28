@@ -3,6 +3,7 @@ import json
 import os
 import re
 import sys
+import time
 import urllib.request
 import urllib.parse
 
@@ -86,26 +87,59 @@ AI_PROMPT = """Ты фильтруешь сообщения из чата пок
 Сообщение: «%s»"""
 
 
-def ai_is_relevant(text: str) -> bool:
-    if not GEMINI_KEY:
-        return True
-    try:
-        body = json.dumps({
-            "contents": [{"parts": [{"text": AI_PROMPT % text[:600]}]}],
-            "generationConfig": {"temperature": 0, "maxOutputTokens": 64},
-        }).encode()
-        url = ("https://generativelanguage.googleapis.com/v1beta/models/"
-               "gemini-3.5-flash-lite:generateContent?key=" + GEMINI_KEY)
-        req = urllib.request.Request(url, data=body,
-                                     headers={"Content-Type": "application/json"})
-        resp = json.loads(urllib.request.urlopen(req, timeout=30).read())
-        out = resp["candidates"][0]["content"]["parts"][0]["text"].strip().lower()
-        verdict = out.startswith("да")
-        print(f"  AI {'YES' if verdict else 'no '}: {text[:90]!r}", flush=True)
-        return verdict
-    except Exception as e:
-        print("AI error, keyword fallback:", e, flush=True)
-        return looks_like_question(text) and not (is_joking(text) and not is_strong(text))
+BATCH_PROMPT = AI_PROMPT[:AI_PROMPT.find("Ответь одним словом")] + """Ниже пронумерованные сообщения. Для КАЖДОГО ответь отдельной строкой в формате «номер да» или «номер нет», без пояснений и лишнего текста. Пример ответа:
+1 нет
+2 да
+
+Сообщения:
+%s"""
+
+
+def keyword_fallback(text: str) -> bool:
+    return looks_like_question(text) and not (is_joking(text) and not is_strong(text))
+
+
+def ai_batch_verdicts(texts):
+    """Returns list[bool] len(texts), using keyword fallback per-message on failure."""
+    if not GEMINI_KEY or not texts:
+        return [keyword_fallback(t) for t in texts]
+    numbered = "\n".join(f"{i+1}. «{t[:300]}»" for i, t in enumerate(texts))
+    body = json.dumps({
+        "contents": [{"parts": [{"text": BATCH_PROMPT % numbered}]}],
+        "generationConfig": {"temperature": 0, "maxOutputTokens": 2000},
+    }).encode()
+    url = ("https://generativelanguage.googleapis.com/v1beta/models/"
+           "gemini-3.5-flash-lite:generateContent?key=" + GEMINI_KEY)
+    out = None
+    for attempt in range(5):
+        try:
+            req = urllib.request.Request(
+                url, data=body, headers={"Content-Type": "application/json"})
+            resp = json.loads(urllib.request.urlopen(req, timeout=60).read())
+            out = resp["candidates"][0]["content"]["parts"][0]["text"]
+            break
+        except Exception as e:
+            wait = 15 * (attempt + 1)
+            print(f"AI batch error (try {attempt+1}), retry in {wait}s: {e}", flush=True)
+            time.sleep(wait)
+    verdicts = []
+    if out:
+        found = {}
+        for line in out.lower().splitlines():
+            m = re.match(r"^\s*(\d+)\D{0,3}(да|нет)", line.strip())
+            if m:
+                found[int(m.group(1))] = m.group(2) == "да"
+        for i in range(len(texts)):
+            verdicts.append(found.get(i + 1))
+    else:
+        verdicts = [None] * len(texts)
+    result = []
+    for i, v in enumerate(verdicts):
+        if v is None:
+            v = keyword_fallback(texts[i])
+            print(f"  AI missing for #{i+1}, keyword fallback", flush=True)
+        result.append(v)
+    return result
 
 
 async def main():
@@ -141,12 +175,10 @@ async def main():
     msgs.reverse()
 
     max_id = last_id
-    forwarded = 0
+    candidates = []
     for m in msgs:
         if m.id > max_id:
             max_id = m.id
-        if forwarded >= 20:
-            continue
         if not isinstance(m, types.Message) or m.action is not None:
             continue
         text = m.raw_text or ""
@@ -160,27 +192,35 @@ async def main():
         counts = state.setdefault("counts", {})
         key = str(sender.id)
         counts[key] = counts.get(key, 0) + 1
-        print(f"  candidate: {text[:90]!r}", flush=True)
-        if not ai_is_relevant(text):
-            print("  -> skipped by AI", flush=True)
-            continue
-        name = getattr(sender, "username", None) or getattr(sender, "first_name", "anon")
-        link = f"https://t.me/{SOURCE_CHAT}/{m.id}"
-        body = f"❓ <b>{name}</b>:\n{text[:800]}\n\n<a href=\"{link}\">Открыть в чате</a>"
-        if BOT_TOKEN:
-            print("  -> FORWARDED", flush=True)
-            payload = urllib.parse.urlencode({
-                "chat_id": BOT_CHAT_ID,
-                "text": body,
-                "parse_mode": "HTML",
-                "disable_web_page_preview": "true",
-            }).encode()
-            req = urllib.request.Request(
-                f"https://api.telegram.org/bot{BOT_TOKEN}/sendMessage", data=payload)
-            urllib.request.urlopen(req, timeout=30).read()
-        else:
-            await client.send_message(notify, body, parse_mode="html", link_preview=False)
-        forwarded += 1
+        candidates.append((m, text, sender))
+
+    forwarded = 0
+    CHUNK = 25
+    for start in range(0, len(candidates), CHUNK):
+        chunk = candidates[start:start + CHUNK]
+        texts = [c[1] for c in chunk]
+        verdicts = ai_batch_verdicts(texts)
+        for (m, text, sender), verdict in zip(chunk, verdicts):
+            print(f"  AI {'YES' if verdict else 'no '}: {text[:90]!r}", flush=True)
+            if not verdict or forwarded >= 20:
+                continue
+            name = getattr(sender, "username", None) or getattr(sender, "first_name", "anon")
+            link = f"https://t.me/{SOURCE_CHAT}/{m.id}"
+            body = f"❓ <b>{name}</b>:\n{text[:800]}\n\n<a href=\"{link}\">Открыть в чате</a>"
+            if BOT_TOKEN:
+                print("  -> FORWARDED", flush=True)
+                payload = urllib.parse.urlencode({
+                    "chat_id": BOT_CHAT_ID,
+                    "text": body,
+                    "parse_mode": "HTML",
+                    "disable_web_page_preview": "true",
+                }).encode()
+                req = urllib.request.Request(
+                    f"https://api.telegram.org/bot{BOT_TOKEN}/sendMessage", data=payload)
+                urllib.request.urlopen(req, timeout=30).read()
+            else:
+                await client.send_message(notify, body, parse_mode="html", link_preview=False)
+            forwarded += 1
 
     await client.disconnect()
 
